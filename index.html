@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P2P Мессенджер — vim</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+  * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+  body { margin: 0; background: #0f0f0f; color: #eee; }
+  .app { max-width: 720px; margin: 0 auto; padding: 12px; }
+  h1 { font-size: 18px; margin: 8px 0; }
+  .panel { background: #1c1c1c; padding: 12px; border-radius: 10px; margin-bottom: 10px; }
+  input, button, select { padding: 9px 12px; border-radius: 7px; border: 1px solid #333; background: #2a2a2a; color: #eee; font-size: 14px; }
+  input { width: 100%; margin: 4px 0; }
+  button { background: #3b82f6; border: none; cursor: pointer; font-weight: 600; }
+  button:hover { background: #2563eb; }
+  button:disabled { background: #444; cursor: not-allowed; }
+  button.danger { background: #dc2626; }
+  button.ok { background: #16a34a; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > * { flex-shrink: 0; }
+  .row input { flex: 1; }
+  #chat { height: 320px; overflow-y: auto; background: #0a0a0a; padding: 10px; border-radius: 8px; margin-bottom: 8px; }
+  .msg { margin: 6px 0; padding: 8px 12px; border-radius: 10px; max-width: 80%; word-wrap: break-word; }
+  .me { background: #3b82f6; margin-left: auto; text-align: right; }
+  .them { background: #2a2a2a; }
+  .sys { color: #777; font-style: italic; font-size: 12px; text-align: center; max-width: 100%; background: transparent; padding: 2px; }
+  .file-msg { background: #2a2a2a; padding: 10px; border-radius: 8px; margin: 6px 0; }
+  .file-msg .bar { height: 4px; background: #333; border-radius: 2px; margin-top: 6px; overflow: hidden; }
+  .file-msg .bar > div { height: 100%; background: #3b82f6; transition: width 0.2s; }
+  .status { font-size: 12px; }
+  .online { color: #22c55e; }
+  .offline { color: #ef4444; }
+  .copy { cursor: pointer; color: #3b82f6; font-weight: bold; }
+  .call-box { display: none; background: #1c1c1c; padding: 12px; border-radius: 10px; margin-bottom: 10px; }
+  .call-box.active { display: block; }
+  video { width: 100%; max-height: 300px; background: #000; border-radius: 8px; margin-bottom: 8px; }
+  .call-controls { display: flex; gap: 8px; justify-content: center; }
+  .tabs { display: flex; gap: 4px; margin-bottom: 8px; }
+  .tab { padding: 6px 12px; background: #2a2a2a; border-radius: 6px; cursor: pointer; font-size: 13px; }
+  .tab.active { background: #3b82f6; }
+  .hidden { display: none; }
+  .badge { background: #dc2626; color: white; border-radius: 10px; padding: 1px 6px; font-size: 11px; margin-left: 4px; }
+</style>
+</head>
+<body>
+<div class="app">
+
+<h1>🔐 P2P Мессенджер <span style="font-size:12px;color:#777">vim edition</span></h1>
+
+<div class="panel">
+  <div style="font-size:12px;color:#888">Твой ID (отправь другу):</div>
+  <div class="row">
+    <input id="myId" readonly>
+    <button onclick="copyId()">📋</button>
+  </div>
+  <div class="row" style="margin-top:6px">
+    <input id="peerId" placeholder="ID собеседника">
+    <button onclick="connect()" id="connectBtn">Подключиться</button>
+  </div>
+  <div class="status" id="status" style="margin-top:6px">● загрузка...</div>
+</div>
+
+<div class="call-box" id="callBox">
+  <video id="remoteVideo" autoplay playsinline></video>
+  <video id="localVideo" autoplay playsinline muted style="max-height:120px"></video>
+  <div class="call-controls">
+    <button id="micBtn" onclick="toggleMic()">🎤 Мик</button>
+    <button id="camBtn" onclick="toggleCam()">📹 Кам</button>
+    <button class="danger" onclick="hangup()">📞 Завершить</button>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="tabs">
+    <div class="tab active" onclick="switchTab('chat', this)">💬 Чат</div>
+    <div class="tab" onclick="switchTab('history', this)">📜 История</div>
+    <div class="tab" onclick="switchTab('settings', this)">⚙️ Настройки</div>
+  </div>
+
+  <div id="tab-chat">
+    <div id="chat"></div>
+    <div class="row">
+      <input id="text" placeholder="Сообщение..." onkeydown="if(event.key==='Enter') sendText()">
+      <button onclick="sendText()">➤</button>
+      <button onclick="document.getElementById('fileInput').click()" title="Файл">📎</button>
+      <input type="file" id="fileInput" style="display:none" onchange="sendFile(this.files[0]); this.value=''">
+    </div>
+    <div class="row" style="margin-top:6px">
+      <button onclick="startCall(false)" id="callAudioBtn" disabled>📞 Аудио</button>
+      <button onclick="startCall(true)" id="callVideoBtn" disabled>📹 Видео</button>
+    </div>
+  </div>
+
+  <div id="tab-history" class="hidden">
+    <div id="historyList" style="max-height:400px;overflow-y:auto"></div>
+    <button class="danger" onclick="clearHistory()" style="margin-top:8px">🗑 Очистить историю</button>
+  </div>
+
+  <div id="tab-settings" class="hidden">
+    <label style="display:block;margin:8px 0">
+      <input type="checkbox" id="notifyEnabled" checked> Уведомления браузера
+    </label>
+    <label style="display:block;margin:8px 0">
+      <input type="checkbox" id="soundEnabled" checked> Звук сообщений
+    </label>
+    <div style="font-size:12px;color:#888;margin-top:12px">
+      ICE серверов настроено: <span id="iceCount">0</span><br>
+      Размер чанка: 16 КБ<br>
+      Heartbeat: 5 сек
+    </div>
+  </div>
+</div>
+
+</div>
+
+<audio id="msgSound" src="data:audio/wav;base64,UklGRl9vT19XQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YU" preload="auto"></audio>
+
+<script>
+// ============ КОНФИГУРАЦИЯ ============
+const CHUNK_SIZE = 16 * 1024; // 16 КБ — безопасно для DataChannel
+const HEARTBEAT_INTERVAL = 5000;
+const RETRY_INTERVAL = 3000;
+const MAX_RETRIES = 5;
+
+// TURN сервера для пробития NAT в России (бесплатные OpenRelay от Metered)
+const ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:global.stun.twilio.com:3478' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'turn:openrelay.metered.ca:80',  username: 'openrelay', credential: 'openrelay' },
+  { urls: 'turn:openrelay.metered.ca:443', username: 'openrelay', credential: 'openrelay' },
+  { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelay', credential: 'openrelay' },
+  { urls: 'turn:openrelay.metered.ca:80?transport=tcp',  username: 'openrelay', credential: 'openrelay' }
+];
+document.getElementById('iceCount').textContent = ICE_SERVERS.length;
+
+// ============ СОСТОЯНИЕ ============
+const myRandomId = 'vim-' + Math.random().toString(36).slice(2, 8);
+let peer = null;
+let conn = null;
+let currentCall = null;
+let localStream = null;
+let peerId = null; // ID собеседника
+let heartbeatTimer = null;
+let reconnectTimer = null;
+let pendingFiles = new Map(); // transferId -> {meta, chunks, received}
+let outgoingQueue = []; // очередь неподтверждённых сообщений
+let msgCounter = 0;
+
+// ============ UI ============
+const statusEl = document.getElementById('status');
+const chatEl = document.getElementById('chat');
+const myIdEl = document.getElementById('myId');
+myIdEl.value = myRandomId;
+
+function setStatus(text, cls) {
+  statusEl.textContent = '● ' + text;
+  statusEl.className = 'status ' + (cls || '');
+}
+
+function log(text, type = 'sys', saveToHistory = true) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + type;
+  div.textContent = text;
+  chatEl.appendChild(div);
+  chatEl.scrollTop = chatEl.scrollHeight;
+  if (saveToHistory && type !== 'sys') {
+    saveHistory({ type: type === 'me' ? 'out' : 'in', text, time: Date.now() });
+  }
+}
+
+function switchTab(name, el) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  el.classList.add('active');
+  ['chat', 'history', 'settings'].forEach(t => {
+    document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
+  });
+  if (name === 'history') renderHistory();
+}
+
+function copyId() {
+  navigator.clipboard.writeText(myIdEl.value);
+  event.target.textContent = '✓';
+  setTimeout(() => event.target.textContent = '📋', 1500);
+}
+
+// ============ ИСТОРИЯ (localStorage) ============
+function historyKey() { return 'vim_hist_' + (peerId || 'none'); }
+function saveHistory(entry) {
+  try {
+    const arr = JSON.parse(localStorage.getItem(historyKey()) || '[]');
+    arr.push(entry);
+    if (arr.length > 500) arr.shift();
+    localStorage.setItem(historyKey(), JSON.stringify(arr));
+  } catch(e) {}
+}
+function renderHistory() {
+  const list = document.getElementById('historyList');
+  const arr = JSON.parse(localStorage.getItem(historyKey()) || '[]');
+  list.innerHTML = arr.length ? '' : '<div style="color:#777">История пуста</div>';
+  arr.slice().reverse().forEach(e => {
+    const d = document.createElement('div');
+    d.className = 'msg ' + (e.type === 'out' ? 'me' : 'them');
+    d.textContent = new Date(e.time).toLocaleString() + ' — ' + e.text;
+    list.appendChild(d);
+  });
+}
+function clearHistory() {
+  if (confirm('Удалить всю историю с этим собеседником?')) {
+    localStorage.removeItem(historyKey());
+    renderHistory();
+  }
+}
+
+// ============ УВЕДОМЛЕНИЯ ============
+function requestNotify() {
+  if ('Notification' in window && Notification.permission === 'default') {
+    Notification.requestPermission();
+  }
+}
+function notify(title, body) {
+  if (!document.getElementById('notifyEnabled').checked) return;
+  if (document.hasFocus()) return;
+  if ('Notification' in window && Notification.permission === 'granted') {
+    new Notification(title, { body, silent: false });
+  }
+}
+function beep() {
+  if (!document.getElementById('soundEnabled').checked) return;
+  try { document.getElementById('msgSound').play(); } catch(e) {}
+}
+
+// ============ PEER И СОЕДИНЕНИЕ ============
+function initPeer() {
+  peer = new Peer(myRandomId, {
+    config: { iceServers: ICE_SERVERS },
+    debug: 1
+  });
+
+  peer.on('open', id => {
+    setStatus('онлайн, жду подключения', 'online');
+    log('Готов к работе. Твой ID: ' + id, 'sys', false);
+    requestNotify();
+  });
+
+  peer.on('connection', c => setupConnection(c));
+
+  peer.on('call', call => {
+    // Входящий звонок
+    if (confirm('Входящий звонок! Ответить?')) {
+      navigator.mediaDevices.getUserMedia({ audio: true, video: call.metadata?.video || false })
+        .then(stream => {
+          localStream = stream;
+          document.getElementById('localVideo').srcObject = stream;
+          call.answer(stream);
+          handleCall(call);
+        })
+        .catch(e => log('Нет доступа к микрофону/камере', 'sys', false));
+    } else {
+      call.close();
+    }
+  });
+
+  peer.on('error', err => {
+    log('Ошибка: ' + err.type, 'sys', false);
+    if (err.type === 'unavailable-id') {
+      // ID занят — пробуем другой
+      setTimeout(() => location.reload(), 1500);
+    }
+    if (err.type === 'peer-unavailable' && reconnectTimer === null) {
+      setStatus('собеседник недоступен, пробуем снова...', 'offline');
+      scheduleReconnect();
+    }
+  });
+
+  peer.on('disconnected', () => {
+    setStatus('потерян сигнал, переподключение...', 'offline');
+    try { peer.reconnect(); } catch(e) {}
+  });
+}
+
+function connect() {
+  const id = document.getElementById('peerId').value.trim();
+  if (!id) return;
+  peerId = id;
+  localStorage.setItem('vim_last_peer', id);
+  const c = peer.connect(id, { reliable: true, serialization: 'binary' });
+  c.on('open', () => setupConnection(c));
+  c.on('error', e => log('Не удалось подключиться', 'sys', false));
+}
+
+function setupConnection(c) {
+  conn = c;
+  peerId = c.peer;
+  document.getElementById('callAudioBtn').disabled = false;
+  document.getElementById('callVideoBtn').disabled = false;
+  setStatus('подключено к ' + c.peer, 'online');
+  log('Соединение установлено', 'sys', false);
+
+  c.on('data', handleData);
+
+  c.on('close', () => {
+    setStatus('отключено', 'offline');
+    log('Собеседник отключился', 'sys', false);
+    document.getElementById('callAudioBtn').disabled = true;
+    document.getElementById('callVideoBtn').disabled = true;
+    stopHeartbeat();
+    scheduleReconnect();
+  });
+
+  c.on('error', e => log('Ошибка канала: ' + e, 'sys', false));
+
+  startHeartbeat();
+  flushQueue(); // отправляем то, что накопилось
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer || !peerId) return;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (!conn || conn.open === false) {
+      log('Пробуем переподключиться...', 'sys', false);
+      connect();
+    }
+  }, RETRY_INTERVAL);
+}
+
+// ============ HEARTBEAT ============
+function startHeartbeat() {
+  stopHeartbeat();
+  heartbeatTimer = setInterval(() => {
+    if (conn && conn.open) {
+      try { conn.send({ type: 'ping', t: Date.now() }); } catch(e) {}
+    }
+  }, HEARTBEAT_INTERVAL);
+}
+function stopHeartbeat() {
+  if (heartbeatTimer) clearInterval(heartbeatTimer);
+  heartbeatTimer = null;
+}
+
+// ============ ОБРАБОТКА ВХОДЯЩИХ ДАННЫХ ============
+function handleData(data) {
+  if (!data || typeof data !== 'object') {
+    // старая логика — просто текст
+    log(String(data), 'them');
+    beep();
+    notify('Новое сообщение', String(data));
+    return;
+  }
+
+  switch(data.type) {
+    case 'ping':
+      try { conn.send({ type: 'pong' }); } catch(e) {}
+      break;
+    case 'pong':
+      break;
+    case 'msg':
+      log(data.text, 'them');
+      beep();
+      notify('Новое сообщение', data.text);
+      try { conn.send({ type: 'ack', id: data.id }); } catch(e) {}
+      break;
+    case 'ack':
+      outgoingQueue = outgoingQueue.filter(m => m.id !== data.id);
+      break;
+    case 'file-meta':
+      pendingFiles.set(data.transferId, {
+        meta: data,
+        chunks: new Array(data.totalChunks).fill(null),
+        received: 0
+      });
+      addFileMsg(data.transferId, data.name, data.size, 0);
+      try { conn.send({ type: 'file-ack', transferId: data.transferId }); } catch(e) {}
+      break;
+    case 'file-chunk':
+      const tf = pendingFiles.get(data.transferId);
+      if (tf) {
+        tf.chunks[data.index] = data.data;
+        tf.received++;
+        updateFileProgress(data.transferId, tf.received / tf.meta.totalChunks);
+        try { conn.send({ type: 'chunk-ack', transferId: data.transferId, index: data.index }); } catch(e) {}
+        if (tf.received === tf.meta.totalChunks) finalizeFile(tf);
+      }
+      break;
+    case 'file-ack':
+    case 'chunk-ack':
+      // обработка подтверждений исходящих файлов
+      handleFileAck(data);
+      break;
+  }
+}
+
+// ============ ОТПРАВКА СООБЩЕНИЙ (с ACK) ============
+function sendText() {
+  const input = document.getElementById('text');
+  const text = input.value.trim();
+  if (!text || !conn || !conn.open) {
+    if (text) log('Нет соединения', 'sys', false);
+    return;
+  }
+  const id = ++msgCounter;
+  const msg = { type: 'msg', id, text };
+  log(text, 'me');
+  outgoingQueue.push(msg);
+  try { conn.send(msg); } catch(e) {}
+  input.value = '';
+  // retry если ACK не пришёл
+  setTimeout(() => {
+    if (outgoingQueue.some(m => m.id === id)) {
+      if (outgoingQueue.find(m => m.id === id).retries < MAX_RETRIES) {
+        outgoingQueue.find(m => m.id === id).retries = (outgoingQueue.find(m => m.id === id).retries || 0) + 1;
+        try { conn.send(msg); } catch(e) {}
+      }
+    }
+  }, 2000);
+}
+
+function flushQueue() {
+  outgoingQueue.forEach(m => { try { conn.send(m); } catch(e) {} });
+}
+
+// ============ ОТПРАВКА ФАЙЛОВ (chunked) ============
+let activeTransfers = new Map();
+
+async function sendFile(file) {
+  if (!file || !conn || !conn.open) { log('Нет соединения для файла', 'sys', false); return; }
+  const transferId = 'tf-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+  const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+
+  const meta = {
+    type: 'file-meta',
+    transferId,
+    name: file.name,
+    size: file.size,
+    mimeType: file.type || 'application/octet-stream',
+    totalChunks
+  };
+
+  addFileMsg(transferId, file.name, file.size, 0, true);
+  activeTransfers.set(transferId, { meta, sentChunks: new Set(), file });
+
+  try { conn.send(meta); } catch(e) { log('Ошибка отправки метаданных', 'sys', false); return; }
+
+  // Ждём file-ack, потом шлём чанки
+  const waitAck = () => new Promise(res => {
+    const check = setInterval(() => {
+      if (activeTransfers.get(transferId)?.ack) { clearInterval(check); res(true); }
+    }, 100);
+  });
+  await waitAck();
+
+  // Шлём чанки с подтверждением каждого
+  for (let i = 0; i < totalChunks; i++) {
+    const start = i * CHUNK_SIZE;
+    const slice = file.slice(start, start + CHUNK_SIZE);
+    const buf = await slice.arrayBuffer();
+    conn.send({ type: 'file-chunk', transferId, index: i, data: buf });
+    activeTransfers.get(transferId).sentChunks.add(i);
+    // ждём chunk-ack
+    await waitForChunkAck(transferId, i);
+    updateFileProgress(transferId, (i + 1) / totalChunks, true);
+  }
+
+  // Собираем и даём скачать
+  finalizeOutgoingFile(transferId);
+}
+
+function waitForChunkAck(transferId, index) {
+  return new Promise(res => {
+    const check = setInterval(() => {
+      const t = activeTransfers.get(transferId);
+      if (t && t.ackedChunks && t.ackedChunks.has(index)) { clearInterval(check); res(); }
+    }, 50);
+  });
+}
+
+function handleFileAck(data) {
+  const t = activeTransfers.get(data.transferId);
+  if (!t) return;
+  if (data.type === 'file-ack') t.ack = true;
+  if (data.type === 'chunk-ack') {
+    t.ackedChunks = t.ackedChunks || new Set();
+    t.ackedChunks.add(data.index);
+  }
+}
+
+function finalizeOutgoingFile(transferId) {
+  const t = activeTransfers.get(transferId);
+  if (!t) return;
+  log('📤 Файл "' + t.meta.name + '" отправлен', 'sys', false);
+  activeTransfers.delete(transferId);
+}
+
+function finalizeFile(tf) {
+  const blob = new Blob(tf.chunks, { type: tf.meta.mimeType });
+  const url = URL.createObjectURL(blob);
+  const el = document.getElementById('file-' + tf.meta.transferId);
+  if (el) {
+    el.innerHTML = `📥 <a href="${url}" download="${tf.meta.name}" style="color:#3b82f6">${tf.meta.name}</a> <span style="color:#888">(${formatSize(tf.meta.size)})</span>`;
+  }
+  notify('Файл получен', tf.meta.name);
+  beep();
+  pendingFiles.delete(tf.meta.transferId);
+}
+
+function addFileMsg(transferId, name, size, progress, outgoing = false) {
+  const div = document.createElement('div');
+  div.className = 'file-msg';
+  div.id = 'file-' + transferId;
+  div.innerHTML = `${outgoing ? '📤' : '📥'} ${name} <span style="color:#888">(${formatSize(size)})</span>
+    <div class="bar"><div style="width:${progress*100}%"></div></div>`;
+  chatEl.appendChild(div);
+  chatEl.scrollTop = chatEl.scrollHeight;
+}
+
+function updateFileProgress(transferId, progress, outgoing = false) {
+  const el = document.getElementById('file-' + transferId);
+  if (el) {
+    const bar = el.querySelector('.bar > div');
+    if (bar) bar.style.width = (progress * 100) + '%';
+  }
+}
+
+function formatSize(b) {
+  if (b < 1024) return b + ' Б';
+  if (b < 1024*1024) return (b/1024).toFixed(1) + ' КБ';
+  if (b < 1024*1024*1024) return (b/1024/1024).toFixed(1) + ' МБ';
+  return (b/1024/1024/1024).toFixed(2) + ' ГБ';
+}
+
+// ============ ЗВОНКИ ============
+async function startCall(video) {
+  if (!conn || !conn.open) return;
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({
+      audio: true,
+      video: video ? { width: 640, height: 480 } : false
+    });
+    document.getElementById('localVideo').srcObject = localStream;
+    currentCall = peer.call(peerId, localStream, { metadata: { video } });
+    handleCall(currentCall);
+    document.getElementById('callBox').classList.add('active');
+    log(video ? '📹 Видеозвонок начат' : '📞 Аудиозвонок начат', 'sys', false);
+  } catch(e) {
+    log('Нет доступа к микрофону/камере', 'sys', false);
+  }
+}
+
+function handleCall(call) {
+  currentCall = call;
+  document.getElementById('callBox').classList.add('active');
+  call.on('stream', remoteStream => {
+    document.getElementById('remoteVideo').srcObject = remoteStream;
+  });
+  call.on('close', () => {
+    hangup();
+  });
+  call.on('error', e => log('Ошибка звонка', 'sys', false));
+}
+
+function hangup() {
+  if (currentCall) { try { currentCall.close(); } catch(e) {} currentCall = null; }
+  if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
+  document.getElementById('localVideo').srcObject = null;
+  document.getElementById('remoteVideo').srcObject = null;
+  document.getElementById('callBox').classList.remove('active');
+  log('Звонок завершён', 'sys', false);
+}
+
+function toggleMic() {
+  if (!localStream) return;
+  const t = localStream.getAudioTracks()[0];
+  if (t) { t.enabled = !t.enabled; document.getElementById('micBtn').textContent = t.enabled ? '🎤 Мик' : '🔇 Мик'; }
+}
+function toggleCam() {
+  if (!localStream) return;
+  const t = localStream.getVideoTracks()[0];
+  if (t) { t.enabled = !t.enabled; document.getElementById('camBtn').textContent = t.enabled ? '📹 Кам' : '📷 Кам'; }
+}
+
+// ============ СТАРТ ============
+initPeer();
+
+// Восстановление последнего собеседника
+const last = localStorage.getItem('vim_last_peer');
+if (last) document.getElementById('peerId').value = last;
+</script>
+</body>
+</html>
