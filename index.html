@@ -32,6 +32,7 @@
   .status { font-size: 12px; }
   .online { color: #22c55e; }
   .offline { color: #ef4444; }
+  .connecting { color: #f59e0b; }
   .call-box { display: none; background: #1c1c1c; padding: 12px; border-radius: 10px; margin-bottom: 10px; }
   .call-box.active { display: block; }
   video { width: 100%; max-height: 300px; background: #000; border-radius: 8px; margin-bottom: 8px; }
@@ -139,8 +140,9 @@
 // ============ КОНФИГУРАЦИЯ ============
 const CHUNK_SIZE = 16 * 1024;
 const HEARTBEAT_INTERVAL = 5000;
-const RETRY_INTERVAL = 3000;
-const MAX_RETRIES = 5;
+const RETRY_INTERVAL = 5000; // увеличил до 5 сек
+const MAX_RETRIES = 3; // уменьшил до 3
+const PEER_PREFIX = 'vm_'; // префикс для уникальности
 
 const ICE_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
@@ -162,9 +164,11 @@ let localStream = null;
 let peerId = null;
 let heartbeatTimer = null;
 let reconnectTimer = null;
+let reconnectAttempts = 0;
 let pendingFiles = new Map();
 let outgoingQueue = [];
 let msgCounter = 0;
+let isConnecting = false;
 
 // ============ РЕГИСТРАЦИЯ ============
 function validateUsername(name) {
@@ -214,7 +218,6 @@ function startApp() {
   if (last) document.getElementById('peerId').value = last;
 }
 
-// Проверяем, зарегистрирован ли пользователь
 if (myUsername && validateUsername(myUsername)) {
   startApp();
 } else {
@@ -305,21 +308,26 @@ function beep() {
 
 // ============ PEER ============
 function initPeer() {
-  peer = new Peer(myUsername, {
+  const fullId = PEER_PREFIX + myUsername;
+  setStatus('подключение к серверу...', 'connecting');
+  
+  peer = new Peer(fullId, {
     config: { iceServers: ICE_SERVERS },
     debug: 1
   });
 
   peer.on('open', id => {
+    reconnectAttempts = 0;
     setStatus('онлайн, жду подключения', 'online');
-    log('Готов к работе. Твой ник: ' + id, 'sys', false);
+    log('Готов к работе. Твой ник: ' + myUsername, 'sys', false);
     requestNotify();
   });
 
   peer.on('connection', c => setupConnection(c));
 
   peer.on('call', call => {
-    if (confirm('Входящий звонок от ' + call.peer + '! Ответить?')) {
+    const callerName = call.peer.replace(PEER_PREFIX, '');
+    if (confirm('Входящий звонок от ' + callerName + '! Ответить?')) {
       navigator.mediaDevices.getUserMedia({ audio: true, video: call.metadata?.video || false })
         .then(stream => {
           localStream = stream;
@@ -339,45 +347,87 @@ function initPeer() {
       alert('Ник "' + myUsername + '" уже занят! Выбери другой.');
       localStorage.removeItem('vim_username');
       location.reload();
-    } else if (err.type === 'peer-unavailable' && reconnectTimer === null) {
-      setStatus('собеседник недоступен, пробуем снова...', 'offline');
-      scheduleReconnect();
+    } else if (err.type === 'peer-unavailable') {
+      setStatus('собеседник не в сети', 'offline');
+      log('Пользователь не найден или не в сети', 'sys', false);
+      isConnecting = false;
+    } else if (err.type === 'network' || err.type === 'server-disconnected' || err.type === 'socket-error') {
+      if (reconnectAttempts < MAX_RETRIES) {
+        reconnectAttempts++;
+        setStatus('проблема с сетью, попытка ' + reconnectAttempts + '/' + MAX_RETRIES, 'offline');
+        setTimeout(() => {
+          try { peer.reconnect(); } catch(e) {}
+        }, RETRY_INTERVAL);
+      } else {
+        setStatus('не удалось подключиться к серверу', 'offline');
+        log('Проблема с подключением к серверу. Попробуй обновить страницу.', 'sys', false);
+      }
     } else {
       log('Ошибка: ' + err.type, 'sys', false);
     }
   });
 
   peer.on('disconnected', () => {
-    setStatus('потерян сигнал, переподключение...', 'offline');
-    try { peer.reconnect(); } catch(e) {}
+    if (!isConnecting && reconnectAttempts < MAX_RETRIES) {
+      setStatus('переподключение...', 'connecting');
+      setTimeout(() => {
+        try { peer.reconnect(); } catch(e) {}
+      }, 2000);
+    }
   });
 }
 
 function connect() {
-  const id = document.getElementById('peerId').value.trim().toLowerCase();
-  if (!id) return;
-  if (!validateUsername(id)) {
+  const name = document.getElementById('peerId').value.trim().toLowerCase();
+  if (!name) return;
+  if (!validateUsername(name)) {
     alert('Некорректный ник');
     return;
   }
-  if (id === myUsername) {
+  if (name === myUsername) {
     alert('Нельзя подключиться к самому себе');
     return;
   }
-  peerId = id;
-  localStorage.setItem('vim_last_peer', id);
-  const c = peer.connect(id, { reliable: true, serialization: 'binary' });
-  c.on('open', () => setupConnection(c));
-  c.on('error', e => log('Не удалось подключиться к ' + id, 'sys', false));
+  
+  peerId = name;
+  localStorage.setItem('vim_last_peer', name);
+  
+  const fullPeerId = PEER_PREFIX + name;
+  isConnecting = true;
+  setStatus('подключение к ' + name + '...', 'connecting');
+  
+  const c = peer.connect(fullPeerId, { reliable: true, serialization: 'binary' });
+  
+  const timeout = setTimeout(() => {
+    if (isConnecting) {
+      isConnecting = false;
+      setStatus('не удалось подключиться', 'offline');
+      log('Не удалось подключиться к ' + name, 'sys', false);
+      try { c.close(); } catch(e) {}
+    }
+  }, 10000);
+  
+  c.on('open', () => {
+    clearTimeout(timeout);
+    isConnecting = false;
+    setupConnection(c);
+  });
+  
+  c.on('error', e => {
+    clearTimeout(timeout);
+    isConnecting = false;
+    log('Не удалось подключиться к ' + name, 'sys', false);
+    setStatus('ошибка подключения', 'offline');
+  });
 }
 
 function setupConnection(c) {
   conn = c;
-  peerId = c.peer;
+  peerId = c.peer.replace(PEER_PREFIX, '');
   document.getElementById('callAudioBtn').disabled = false;
   document.getElementById('callVideoBtn').disabled = false;
-  setStatus('подключено к ' + c.peer, 'online');
-  log('Соединение установлено с ' + c.peer, 'sys', false);
+  setStatus('подключено к ' + peerId, 'online');
+  log('Соединение установлено с ' + peerId, 'sys', false);
 
   c.on('data', handleData);
 
@@ -387,24 +437,12 @@ function setupConnection(c) {
     document.getElementById('callAudioBtn').disabled = true;
     document.getElementById('callVideoBtn').disabled = true;
     stopHeartbeat();
-    scheduleReconnect();
   });
 
   c.on('error', e => log('Ошибка канала: ' + e, 'sys', false));
 
   startHeartbeat();
   flushQueue();
-}
-
-function scheduleReconnect() {
-  if (reconnectTimer || !peerId) return;
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = null;
-    if (!conn || conn.open === false) {
-      log('Пробуем переподключиться...', 'sys', false);
-      connect();
-    }
-  }, RETRY_INTERVAL);
 }
 
 // ============ HEARTBEAT ============
@@ -614,7 +652,8 @@ async function startCall(video) {
       video: video ? { width: 640, height: 480 } : false
     });
     document.getElementById('localVideo').srcObject = localStream;
-    currentCall = peer.call(peerId, localStream, { metadata: { video } });
+    const fullPeerId = PEER_PREFIX + peerId;
+    currentCall = peer.call(fullPeerId, localStream, { metadata: { video } });
     handleCall(currentCall);
     document.getElementById('callBox').classList.add('active');
     log(video ? '📹 Видеозвонок начат' : '📞 Аудиозвонок начат', 'sys', false);
