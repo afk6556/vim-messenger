@@ -394,7 +394,7 @@ textarea.field{resize:vertical;line-height:1.5}
     <div class="reg-logo"><svg viewBox="0 0 24 24" style="stroke:url(#gradLogo);fill:none;stroke-width:1.8;stroke-linecap:round"><use href="#i-logo"/></svg></div>
     <div class="reg-badge"><svg class="ic sm"><use href="#i-bolt"/></svg>мгновенная доставка · звонки · видеокружки</div>
     <h1>ВОЛНА</h1>
-    <p>Сообщения, файлы и видеокружки летят через быстрый релей, звонки — напрямую между устройствами. По умолчанию все сидят на одном брокере EMQX, чтобы вы точно нашли друг друга.</p>
+    <p>Сообщения, файлы и видеокружки летят через быстрый релей, звонки — напрямую или через уже настроенный TURN-релей. По умолчанию все сидят на одном брокере EMQX, чтобы вы точно нашли друг друга.</p>
     <div class="reg-label">Ваш позывной (ник)</div>
     <div class="reg-input-wrap"><span class="at">@</span><input id="regNick" class="field" maxlength="20" placeholder="naprimer_vim" autocomplete="off" spellcheck="false"></div>
     <div class="reg-hint">3–20 символов: латиница, цифры, «_». Ник закрепится за этим устройством — входить заново не придётся.</div>
@@ -483,11 +483,12 @@ textarea.field{resize:vertical;line-height:1.5}
         <div class="dnote">Firebase Realtime Database вашего проекта Google. Сообщения хранятся в базе, пока получатель не в сети. Правила базы должны разрешать чтение/запись пути volna4.</div>
       </div>
       <div class="toggle-row"><span>TURN-релей для звонков</span><label class="switch"><input type="checkbox" id="turnToggle" checked><i></i></label></div>
+      <div class="drow"><span class="perm-state granted" id="turnState">релей активен · Metered</span></div>
       <div class="drow"><span class="dlabel">Metered URL</span><input id="turnApi" class="field mono" placeholder="https://ваш-апп.metered.live/api/v1/turn/credentials?apiKey=…" spellcheck="false"></div>
-      <div class="drow"><span class="dlabel">TURN URL</span><input id="turnUrl" class="field mono" placeholder="turn:host:3478" spellcheck="false"></div>
-      <div class="drow"><span class="dlabel">Логин</span><input id="turnUser" class="field mono" placeholder="username" spellcheck="false"></div>
-      <div class="drow"><span class="dlabel">Пароль</span><input id="turnPass" class="field mono" placeholder="credential" spellcheck="false"></div>
-      <div class="dnote">Старый публичный TURN «openrelay» больше не работает. Бесплатный рабочий: зарегистрируйтесь на metered.ca и вставьте сюда URL Credentials из панели (~20 ГБ/мес). Либо свой TURN (coturn, ExpressTURN) в поля URL/Логин/Пароль. Без TURN звонки между разными мобильными сетями и строгими NAT не соединятся.</div>
+      <div class="drow"><span class="dlabel">TURN URL</span><input id="turnUrl" class="field mono" placeholder="turn:host:3478 (необязательно)" spellcheck="false"></div>
+      <div class="drow"><span class="dlabel">Логин</span><input id="turnUser" class="field mono" placeholder="username (необязательно)" spellcheck="false"></div>
+      <div class="drow"><span class="dlabel">Пароль</span><input id="turnPass" class="field mono" placeholder="credential (необязательно)" spellcheck="false"></div>
+      <div class="dnote">TURN уже настроен: ключ Metered Global вшит в код, звонки идут через релей сразу на обоих устройствах. Поля выше — только если захочешь подключить свой сервер. Помни: ключ виден всем, кто откроет исходник страницы; для личного использования это нормально, для публичного раздай свой ключ отдельно.</div>
       <div class="drow" style="margin-top:8px"><button id="netApply" class="btn sm" style="flex:1">Применить и переподключить</button><button id="netReset" class="btn ghost sm">Сброс</button></div>
     </div>
     <div class="dsec">
@@ -503,7 +504,7 @@ textarea.field{resize:vertical;line-height:1.5}
     </div>
     <div class="dsec">
       <h3><svg class="ic"><use href="#i-shield"/></svg>О приложении</h3>
-      <div class="dnote">ВОЛНА v2.1 · один HTML-файл. Текст, файлы и видеокружки идут через релей (MQTT или ваш Firebase), звонки — напрямую по WebRTC с DTLS-шифрованием. Очередь сообщений переживает обрывы и перезагрузку страницы. История живёт только на устройствах.</div>
+      <div class="dnote">ВОЛНА v2.2 · один HTML-файл. Текст, файлы и видеокружки идут через релей (MQTT или ваш Firebase), звонки — по WebRTC с DTLS-шифрованием через встроенный Metered TURN. Очередь сообщений переживает обрывы и перезагрузку страницы. История живёт только на устройствах.</div>
     </div>
   </div>
 </aside>
@@ -563,6 +564,10 @@ const TOPIC="volna/v4/";
 const CHUNK=16384, WINDOW=6, FILE_MAX=32*1024*1024;
 const ACK_TO=2500, MSG_TRIES=4, CHUNK_TO=4000, CHUNK_TRIES=5;
 const NICK_RE=/^[a-z0-9_]{3,20}$/;
+const METERED_ICE=[
+  {urls:"stun:stun.relay.metered.ca:80"},
+  {urls:["turn:global.relay.metered.ca:80","turn:global.relay.metered.ca:80?transport=tcp","turn:global.relay.metered.ca:443","turn:global.relay.metered.ca:443?transport=tcp","turns:global.relay.metered.ca:443?transport=tcp"],username:"7127911547fb83f931dcd3af",credential:"mWSB//H0NNzsQ5PH9"}
+];
 const K={nick:"volna_nick",offline:"volna_offline",contacts:"volna_contacts",active:"volna_active",sound:"volna_sound",notif:"volna_notif",turn:"volna_turn",seeded:"volna_seeded",transport:"volna_transport",broker:"volna_broker",custom:"volna_custom",fb:"volna_fb",turnCfg:"volna_turncfg"};
 const S={
   nick:null,offlineMode:false,transport:"mqtt",broker:"EMQX",customUrl:"",fbRaw:"",fbUrl:"",turn:true,
@@ -1139,22 +1144,33 @@ function closeVmRecorder(){
 async function getIceServers(){
   const stun=[{urls:["stun:stun.l.google.com:19302","stun:stun1.l.google.com:19302"]},{urls:"stun:stun.cloudflare.com:3478"},{urls:"stun:stun.nextcloud.com:443"}];
   if(!S.turn)return stun;
+  let servers=METERED_ICE.concat(stun);
   if(S.turnApi){
     if(S.iceCache&&Date.now()-S.iceCache.t<600000)return S.iceCache.servers;
     try{const r=await fetch(S.turnApi,{cache:"no-store"});const arr=await r.json();
-      if(Array.isArray(arr)&&arr.length){const servers=arr.concat(stun);S.iceCache={t:Date.now(),servers};return servers;}
+      if(Array.isArray(arr)&&arr.length){servers=arr.concat(stun);S.iceCache={t:Date.now(),servers};}
     }catch(e){}
-  }
-  if(S.turnUrl&&S.turnUser&&S.turnPass){
+  }else if(S.turnUrl&&S.turnUser&&S.turnPass){
     const u=S.turnUrl.trim();const urls=[u];
     if(u.indexOf("turn:")===0&&u.indexOf("?")<0)urls.push(u+"?transport=tcp");
-    return stun.concat([{urls,username:S.turnUser.trim(),credential:S.turnPass.trim()}]);
+    servers=servers.concat([{urls,username:S.turnUser.trim(),credential:S.turnPass.trim()}]);
   }
-  return stun;
+  return servers;
 }
 function mediaConstraints(video){return{audio:{echoCancellation:true,noiseSuppression:true},video:video?{width:{ideal:960},height:{ideal:540},facingMode:"user"}:false};}
 function mediaErr(e){if(!navigator.mediaDevices)return"Звонки требуют HTTPS — откройте страницу через GitHub Pages.";if(e&&e.name==="NotAllowedError")return"Доступ к камере/микрофону запрещён в настройках браузера.";if(e&&e.name==="NotFoundError")return"Камера или микрофон не найдены.";return"Не удалось получить доступ к камере/микрофону.";}
 function avatarStyle(el,id){const kind=kindOf(id);if(kind==="bot"){el.style.background="linear-gradient(135deg,#e879f9,#8b5cf6)";el.innerHTML=icon("bot");}else if(kind==="self"){el.style.background="linear-gradient(135deg,#fbbf24,#f59e0b)";el.innerHTML=icon("note");}else{const h=hueOf(id);el.style.background="linear-gradient(135deg,hsl("+h+",85%,60%),hsl("+(h+45)+",80%,48%))";el.textContent=id[0].toUpperCase();}}
+async function callRoute(pc){
+  try{
+    const stats=await pc.getStats();
+    let pair=null;
+    stats.forEach(r=>{if(r.type==="candidate-pair"&&(r.selected||r.nominated)&&r.state==="succeeded")pair=r;});
+    if(!pair)return;
+    let local=null;stats.forEach(r=>{if(r.id===pair.localCandidateId)local=r;});
+    if(local&&local.candidateType==="relay")$("callState").textContent="через релей · DTLS";
+    else $("callState").textContent="прямая линия · DTLS";
+  }catch(e){}
+}
 async function newPc(peer,cid){
   const pc=new RTCPeerConnection({iceServers:await getIceServers()});
   pc.onicecandidate=e=>{if(e.candidate)netPublish(peer,{t:"ice",cid,c:e.candidate.toJSON?e.candidate.toJSON():e.candidate});};
@@ -1171,11 +1187,12 @@ async function newPc(peer,cid){
       if(S.call.discTo){clearTimeout(S.call.discTo);S.call.discTo=null;}
       $("callState").textContent="прямая линия · DTLS";
       if(!S.call.started){S.call.started=Date.now();sndConn();startCallTimer();}
+      callRoute(pc);
     }else if(st==="disconnected"){
       $("callState").textContent="связь нестабильна…";
       if(!S.call.discTo)S.call.discTo=setTimeout(()=>{if(S.call&&S.call.pc===pc&&pc.connectionState!=="connected")endCall(true,"Линия звонка прервалась");},8000);
     }else if(st==="failed"){
-      endCall(true,S.call.started?"Линия звонка прервалась":"Устройства не смогли соединиться — нужен рабочий TURN");
+      endCall(true,S.call.started?"Линия звонка прервалась":"Устройства не смогли соединиться — проверь TURN в настройках");
     }
   };
   return pc;
@@ -1359,6 +1376,11 @@ function syncTransportUI(){
   $("turnToggle").checked=S.turn;$("offlineToggle").checked=S.offlineMode;
   $("turnApi").value=S.turnApi;$("turnUrl").value=S.turnUrl;$("turnUser").value=S.turnUser;$("turnPass").value=S.turnPass;
   $("notifToggle").checked=S.notifEnabled;$("soundToggle").checked=S.audio.enabled;
+  const ts=$("turnState");
+  if(!S.turn){ts.textContent="релей выключен";ts.className="perm-state denied";}
+  else if(S.turnApi){ts.textContent="релей · Metered API";ts.className="perm-state granted";}
+  else if(S.turnUrl&&S.turnUser&&S.turnPass){ts.textContent="релей · свой TURN";ts.className="perm-state granted";}
+  else{ts.textContent="релей активен · Metered";ts.className="perm-state granted";}
 }
 function openDrawer(){
   $("setNickLabel").textContent="@"+(S.nick||"—");
@@ -1466,15 +1488,15 @@ function wireUI(){
     S.turnApi=$("turnApi").value.trim();S.turnUrl=$("turnUrl").value.trim();S.turnUser=$("turnUser").value.trim();S.turnPass=$("turnPass").value.trim();S.iceCache=null;
     lsSet(K.transport,S.transport);lsSet(K.broker,S.broker);lsSet(K.custom,S.customUrl);lsSet(K.fb,{raw:S.fbRaw,url:S.fbUrl});lsSet(K.turn,S.turn?"1":"0");
     lsSet(K.turnCfg,{api:S.turnApi,url:S.turnUrl,user:S.turnUser,pass:S.turnPass});
-    S.attempts=0;closeDrawer();toast("ok","Настройки канала применены");netConnect();
+    S.attempts=0;syncTransportUI();closeDrawer();toast("ok","Настройки канала применены");netConnect();
   });
   $("netReset").addEventListener("click",()=>{
     S.transport="mqtt";S.broker="EMQX";S.customUrl="";S.fbRaw="";S.fbUrl="";S.turn=true;
     S.turnApi="";S.turnUrl="";S.turnUser="";S.turnPass="";S.iceCache=null;
     [K.transport,K.broker,K.custom,K.fb,K.turn,K.turnCfg].forEach(lsDel);
-    syncTransportUI();S.attempts=0;closeDrawer();toast("info","Канал сброшен: брокер EMQX");netConnect();
+    syncTransportUI();S.attempts=0;closeDrawer();toast("info","Канал сброшен: брокер EMQX, релей Metered");netConnect();
   });
-  $("turnToggle").addEventListener("change",e=>{S.turn=e.target.checked;lsSet(K.turn,S.turn?"1":"0");});
+  $("turnToggle").addEventListener("change",e=>{S.turn=e.target.checked;lsSet(K.turn,S.turn?"1":"0");syncTransportUI();});
   $("offlineToggle").addEventListener("change",e=>{
     S.offlineMode=e.target.checked;lsSet(K.offline,S.offlineMode?"1":"0");
     if(S.offlineMode){netTeardown();setChip("offline");toast("info","Офлайн-режим: Эхо и Заметки работают, сообщения абонентам — в очереди.");}
